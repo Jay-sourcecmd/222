@@ -1,0 +1,75 @@
+name: Build ApexCode for Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out ApexCode build repository
+        uses: actions/checkout@v4
+
+      - name: Check out upstream OpenCode source
+        uses: actions/checkout@v4
+        with:
+          repository: anomalyco/opencode
+          ref: dev
+          path: upstream
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install build tools
+        run: choco install llvm cmake nasm -y
+
+      - name: Build desktop application
+        shell: pwsh
+        working-directory: upstream/packages/desktop
+        env:
+          OPENCODE_RUNE_BUILD_CHANNEL: dev
+          OPENCODE_RUNE_VERSION: 0.0.0-dev-1
+          OPENCODE_RUNE_PGO_USE: 0
+        run: |
+          cargo build --locked --profile release-thin --package opencode-desktop --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Cargo build failed with exit code $LASTEXITCODE" }
+
+      - name: Prepare ApexCode executable
+        shell: pwsh
+        run: |
+          $source = "upstream/packages/desktop/target/x86_64-pc-windows-msvc/release-thin/opencode-desktop.exe"
+          if (!(Test-Path $source)) { throw "Expected desktop executable not found: $source" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $source "dist/ApexCode.exe"
+          @"
+          ApexCode Windows x64
+          Based on the MIT-licensed OpenCode project: https://github.com/anomalyco/opencode
+          This first build retains some upstream OpenCode branding inside the application.
+          "@ | Set-Content dist/README.txt
+
+      - name: Upload downloadable build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApexCode-Windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/heads/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apexcode-build-${{ github.run_number }}
+          name: ApexCode Windows Build ${{ github.run_number }}
+          draft: false
+          prerelease: true
+          files: dist/*
